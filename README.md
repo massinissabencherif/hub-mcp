@@ -14,6 +14,12 @@ pour Claude :
   | --- | --- |
   | `projets`, `projet`, `roadmap`, `decisions` | `noter`, `prochaine_etape`, `ajouter_blocage`, `lever_blocage`, `cocher_etape`, `decider` |
 
+- **Skills servis par MCP** : le même serveur sert des dossiers de skills (par défaut le skill `equipe-ia` de
+  labo-moniteur) via l'extension officielle `io.modelcontextprotocol/skills` (`skills/list`, `skills/get`,
+  `resources/read` sur `skill://<nom>/<fichier>`). Claude Code ≥ 2.1.331 les affiche sous `/hub:<nom>`, dans le
+  terminal ; pas encore en mode `claude -p` ni dans l'extension VS Code. Un fichier ajouté ou modifié est servi sans
+  redémarrer le serveur.
+
 ## Garanties
 
 - **Écritures chirurgicales** : seule la section visée change, le reste de la fiche est conservé octet pour octet
@@ -24,6 +30,9 @@ pour Claude :
   texte contenant un secret (clé d'API, jeton, mot de passe) est refusé, rien n'est commité.
 - **Git** : tout le cycle lecture → écriture → commit sous verrou ; un commit ne contient que le fichier modifié ;
   refus si ce fichier a des modifications non commitées ; écritures simultanées sans perte (testé à 10 en parallèle).
+- **Skills en lecture seule et bornés** : seuls les fichiers ordinaires listés par le catalogue sont lus (ni liens
+  symboliques, ni fichiers cachés, ni chemin construit depuis l'URI) ; 512 fichiers et 16 Mio maximum, taille
+  contrôlée avant lecture ; un skill invalide est ignoré sans empêcher le serveur de démarrer.
 - **Le hook ne gêne jamais une session** : code de sortie 0, aucune sortie hors des dossiers du labo, n'importe pas le
   SDK MCP.
 
@@ -41,7 +50,7 @@ Hook `SessionStart` dans `~/.claude/settings.json` :
 ```
 
 Configuration partagée avec [labo-moniteur](https://github.com/massinissabencherif/labo-moniteur) :
-`~/.labo-ia/config.toml` (`hub`, `racines`).
+`~/.labo-ia/config.toml` (`hub`, `racines`, et `skills` : liste des dossiers de skills à servir).
 
 ## Tests
 
