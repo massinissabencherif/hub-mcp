@@ -10,6 +10,7 @@ def test_defauts_sans_fichier(tmp_path, monkeypatch):
     assert cfg.port == 8765
     assert cfg.projet_courant == "veille-ia"
     assert cfg.hub == Path.home() / "Desktop" / "hub"
+    assert cfg.veille == Path.home() / "Desktop" / "veille-ia"
     assert cfg.racines == (
         Path.home() / "Desktop" / "hub",
         Path.home() / "Desktop" / "veille-ia",
@@ -20,7 +21,8 @@ def test_defauts_sans_fichier(tmp_path, monkeypatch):
 def test_fichier_toml_et_tilde(tmp_path, monkeypatch):
     monkeypatch.setenv("LABO_IA_DIR", str(tmp_path))
     (tmp_path / "config.toml").write_text(
-        'racines = ["~/x"]\nport = 9000\nprojet_courant = "app-langues"\nhub = "~/mon-hub"\n',
+        'racines = ["~/x"]\nport = 9000\nprojet_courant = "app-langues"\n'
+        'hub = "~/mon-hub"\nveille = "~/ma-veille"\n',
         encoding="utf-8",
     )
     cfg = charger_config()
@@ -28,6 +30,7 @@ def test_fichier_toml_et_tilde(tmp_path, monkeypatch):
     assert cfg.port == 9000
     assert cfg.projet_courant == "app-langues"
     assert cfg.hub == Path.home() / "mon-hub"
+    assert cfg.veille == Path.home() / "ma-veille"
 
 
 def test_projet_de(tmp_path):

@@ -64,6 +64,7 @@ def test_roadmap_et_questions_multilignes():
     resultat = lire_roadmap(HUB)
     assert [p["titre"] for p in resultat["phases"]] == [
         "Phase 0 — Fondations",
+        "En parallèle — outil d'équipe → `projets/beta.md`",
         "Phase 1 — Collecte automatisée → `projets/alpha.md`",
         "Phase 2 — Application d'entraînement → `projets/gamma.md`",
     ]

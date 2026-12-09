@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PORT_DEFAUT = 8765
@@ -18,6 +18,7 @@ class Config:
     racines: tuple[Path, ...]
     projet_courant: str
     port: int
+    veille: Path = field(default_factory=lambda: Path.home() / "Desktop" / "veille-ia")
 
 
 def _chemin(valeur: str) -> Path:
@@ -51,6 +52,7 @@ def charger_config() -> Config:
         racines=racines,
         projet_courant=str(donnees.get("projet_courant", PROJET_DEFAUT)),
         port=int(donnees.get("port", PORT_DEFAUT)),
+        veille=_chemin(donnees["veille"]) if "veille" in donnees else bureau / "veille-ia",
     )
 
 

@@ -1,0 +1,44 @@
+[
+  {
+    "source_id": "claude-blog",
+    "titre": "Un harnais d'agent plus lisible",
+    "url": "https://example.test/claude-harness",
+    "date": "2026-12-08T18:00:00+00:00",
+    "extra": {}
+  },
+  {
+    "source_id": "hacker-news",
+    "titre": "Discussion Hacker News prioritaire",
+    "url": "https://example.test/hn-high",
+    "date": "2026-12-09T08:00:00+00:00",
+    "extra": {"points": 420}
+  },
+  {
+    "source_id": "hacker-news",
+    "titre": "Discussion Hacker News secondaire",
+    "url": "https://example.test/hn-low",
+    "date": "2026-12-09T09:00:00+00:00",
+    "extra": {"points": 80}
+  },
+  {
+    "source_id": "openai-news",
+    "titre": "Nouveauté générale plus récente",
+    "url": "https://example.test/general",
+    "date": "2026-12-09T10:00:00+00:00",
+    "extra": {}
+  },
+  {
+    "source_id": "skills-sh",
+    "titre": "Classement de compétences",
+    "url": "https://example.test/ranking",
+    "date": null,
+    "extra": {"installations": 999999}
+  },
+  {
+    "source_id": "mcp-registry",
+    "titre": "Entrée du registre MCP",
+    "url": "https://example.test/registry",
+    "date": "2026-12-09T11:00:00+00:00",
+    "extra": {}
+  }
+]
