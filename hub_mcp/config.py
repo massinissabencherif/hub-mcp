@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from pathlib import Path
 
 PORT_DEFAUT = 8765
 PROJET_DEFAUT = "veille-ia"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,22 @@ def _chemin(valeur: str) -> Path:
 def _dossier_base() -> Path:
     env = os.environ.get("LABO_IA_DIR")
     return _chemin(env) if env else Path.home() / ".labo-ia"
+
+
+def _charger_chemins_skills(valeur: object) -> tuple[Path, ...]:
+    if isinstance(valeur, str):
+        return (_chemin(valeur),)
+    if not isinstance(valeur, list):
+        logger.warning("La clé 'skills' doit être une chaîne ou une liste de chaînes ; valeur ignorée")
+        return ()
+
+    chemins: list[Path] = []
+    for index, chemin in enumerate(valeur):
+        if isinstance(chemin, str):
+            chemins.append(_chemin(chemin))
+        else:
+            logger.warning("L'entrée skills[%d] n'est pas une chaîne ; valeur ignorée", index)
+    return tuple(chemins)
 
 
 def charger_config() -> Config:
@@ -57,7 +76,7 @@ def charger_config() -> Config:
         port=int(donnees.get("port", PORT_DEFAUT)),
         veille=_chemin(donnees["veille"]) if "veille" in donnees else bureau / "veille-ia",
         skills=(
-            tuple(_chemin(chemin) for chemin in donnees["skills"])
+            _charger_chemins_skills(donnees["skills"])
             if "skills" in donnees
             else (bureau / "labo-moniteur" / "skills" / "equipe-ia",)
         ),

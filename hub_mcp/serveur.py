@@ -82,12 +82,14 @@ def creer_serveur(
     cfg = charger_config() if hub is None or skills is None else None
     racine = Path(hub) if hub is not None else cfg.hub
     dossiers_skills = tuple(skills) if skills is not None else cfg.skills
+    extension_skills = ExtensionSkills(dossiers_skills)
     serveur = MCPServer(
         "hub",
         description="Lecture et mise à jour structurée du hub des projets.",
-        extensions=[ExtensionSkills(dossiers_skills)],
+        extensions=[extension_skills],
         cache_hints={"resources/read": CacheHint(ttl_ms=60_000, scope="public")},
     )
+    extension_skills.installer_modele_ressources(serveur)
 
     @serveur.tool(name="projets", description="Liste les projets, leur état, leur progression et leurs blocages.")
     def outil_projets() -> list[dict]:

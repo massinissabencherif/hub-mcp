@@ -16,8 +16,10 @@ from typing import Any
 import yaml
 from mcp.server.extension import Extension, MethodBinding, ResourceBinding
 from mcp.server.mcpserver.resources import Resource
+from mcp.server.mcpserver.resources.templates import DEFAULT_RESOURCE_SECURITY, ResourceTemplate
 from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
+from pydantic import PrivateAttr
 
 from .fiches import ErreurHub
 
@@ -58,16 +60,53 @@ class _ParamsObtenirSkill(RequestParams):
 
 
 class _RessourceSkill(Resource):
-    """Ressource dont le contenu et le MIME sont déterminés à chaque lecture."""
+    """Ressource éphémère dont le contenu et le MIME sont déterminés à la lecture."""
 
-    def __init__(self, lecture: Callable[[], tuple[bytes, str]], **donnees: Any):
+    _contenu: bytes = PrivateAttr()
+
+    def __init__(self, contenu: bytes, **donnees: Any):
         super().__init__(**donnees)
-        self._lecture = lecture
+        self._contenu = contenu
 
     async def read(self) -> str | bytes:
-        brut, mime = await asyncio.to_thread(self._lecture)
-        self.mime_type = mime
-        return brut if mime == "application/octet-stream" else brut.decode("utf-8")
+        if _mime_textuel(self.mime_type):
+            try:
+                return self._contenu.decode("utf-8")
+            except UnicodeDecodeError:
+                return self._contenu
+        return self._contenu
+
+
+class _ModeleRessourceSkill(ResourceTemplate):
+    """Modèle sécurisé produisant une ressource indépendante par requête."""
+
+    _lecture_uri: Callable[[str, str], tuple[bytes, str]] = PrivateAttr()
+
+    @classmethod
+    def creer(cls, lecture_uri: Callable[[str, str], tuple[bytes, str]]) -> _ModeleRessourceSkill:
+        def parametres(nom: str, chemin: str) -> bytes:
+            raise AssertionError("Le modèle crée directement sa ressource")
+
+        modele = cls.from_function(
+            parametres,
+            uri_template="skill://{nom}/{+chemin}",
+            name="fichier-skill",
+            description="Fichier d'un skill servi par le hub",
+            security=DEFAULT_RESOURCE_SECURITY,
+        )
+        modele._lecture_uri = lecture_uri
+        return modele
+
+    async def create_resource(self, uri: str, params: dict[str, Any], context: Any) -> Resource:
+        nom = str(params["nom"])
+        brut, mime = await asyncio.to_thread(self._lecture_uri, nom, uri)
+        return _RessourceSkill(
+            brut,
+            uri=uri,
+            name=f"{nom}/{params['chemin']}",
+            description=f"Fichier du skill {nom}",
+            mime_type=mime,
+        )
 
 
 def _erreur(message: str) -> ErreurHub:
@@ -95,9 +134,9 @@ def _frontmatter(brut: bytes, fichier: Path) -> dict:
         raise _erreur(f"l'en-tête YAML de {fichier} est illisible") from exc
     if not isinstance(donnees, dict):
         raise _erreur(f"l'en-tête YAML de {fichier} doit être un objet")
-    if not isinstance(donnees.get("name"), str):
+    if not isinstance(donnees.get("name"), str) or not donnees["name"].strip():
         raise _erreur("le champ YAML 'name' est obligatoire et doit être une chaîne")
-    if not isinstance(donnees.get("description"), str):
+    if not isinstance(donnees.get("description"), str) or not donnees["description"].strip():
         raise _erreur("le champ YAML 'description' est obligatoire et doit être une chaîne")
     return donnees
 
@@ -116,6 +155,16 @@ def _mime(chemin: Path, brut: bytes) -> str:
         return "application/json"
     devine, _ = mimetypes.guess_type(chemin.name)
     return devine or "text/plain"
+
+
+def _mime_textuel(mime: str) -> bool:
+    mime = mime.casefold().split(";", 1)[0].strip()
+    return (
+        mime.startswith("text/")
+        or mime in {"application/json", "application/xml"}
+        or mime.endswith("+json")
+        or mime.endswith("+xml")
+    )
 
 
 def _fichiers_ordinaires(dossier: Path) -> list[Path]:
@@ -142,6 +191,21 @@ def _fichiers_ordinaires(dossier: Path) -> list[Path]:
     return sorted(fichiers, key=lambda chemin: chemin.relative_to(dossier).as_posix())
 
 
+def _taille_fichier(chemin: Path, racine_resolue: Path) -> int:
+    try:
+        if chemin.is_symlink():
+            raise OSError("lien symbolique refusé")
+        resolu = chemin.resolve(strict=True)
+        if not resolu.is_relative_to(racine_resolue):
+            raise OSError("chemin hors du skill")
+        informations = chemin.stat(follow_symlinks=False)
+        if not stat.S_ISREG(informations.st_mode):
+            raise OSError("fichier non ordinaire")
+        return informations.st_size
+    except OSError as exc:
+        raise _erreur(f"impossible d'inspecter {chemin}") from exc
+
+
 def charger_skill(dossier: Path) -> SkillServi:
     """Charge et valide un dossier de skill, sans suivre aucun lien symbolique."""
     dossier = Path(dossier).expanduser()
@@ -153,26 +217,41 @@ def charger_skill(dossier: Path) -> SkillServi:
 
     try:
         racine_resolue = dossier.resolve(strict=True)
-        brut_skill = skill_md.read_bytes()
     except OSError as exc:
-        raise _erreur(f"impossible de lire {skill_md}") from exc
-    donnees = _frontmatter(brut_skill, skill_md)
-    nom = donnees["name"]
-    if nom != dossier.name:
-        raise _erreur(f"le nom YAML {nom!r} diffère du dossier {dossier.name!r}")
+        raise _erreur(f"impossible de résoudre {dossier}") from exc
 
     chemins = _fichiers_ordinaires(dossier)
     if len(chemins) > MAX_FICHIERS:
         raise _erreur(f"plus de {MAX_FICHIERS} fichiers dans {dossier}")
 
+    tailles: dict[Path, int] = {}
+    octets_declares = 0
+    for chemin in chemins:
+        taille = _taille_fichier(chemin, racine_resolue)
+        octets_declares += taille
+        if octets_declares > MAX_OCTETS:
+            raise _erreur(f"plus de 16 Mio de fichiers dans {dossier}")
+        tailles[chemin] = taille
+
+    try:
+        brut_skill = skill_md.read_bytes()
+    except OSError as exc:
+        raise _erreur(f"impossible de lire {skill_md}") from exc
+    donnees = _frontmatter(brut_skill, skill_md)
+    nom = donnees["name"]
+    if nom != racine_resolue.name:
+        raise _erreur(f"le nom YAML {nom!r} diffère du dossier {racine_resolue.name!r}")
+
     fichiers: list[FichierSkill] = []
     octets = 0
     for chemin in chemins:
         try:
-            resolu = chemin.resolve(strict=True)
-            if not resolu.is_relative_to(racine_resolue):
-                raise _erreur(f"{chemin} sort du dossier du skill")
-            brut = chemin.read_bytes()
+            taille = _taille_fichier(chemin, racine_resolue)
+            octets_declares += taille - tailles[chemin]
+            tailles[chemin] = taille
+            if octets_declares > MAX_OCTETS:
+                raise _erreur(f"plus de 16 Mio de fichiers dans {dossier}")
+            brut = brut_skill if chemin == skill_md else chemin.read_bytes()
         except ErreurHub:
             raise
         except OSError as exc:
@@ -263,16 +342,43 @@ class ExtensionSkills(Extension):
     def _catalogue(self) -> list[SkillServi]:
         return catalogue(self._dossiers)
 
+    def _charger_nom(self, nom: str) -> SkillServi | None:
+        for dossier in self._dossiers:
+            try:
+                if dossier.resolve(strict=True).name != nom:
+                    continue
+                skill = charger_skill(dossier)
+            except ErreurHub:
+                continue
+            except OSError:
+                continue
+            if skill.nom == nom:
+                return skill
+        return None
+
+    def _lire_uri(self, nom: str, uri: str) -> tuple[bytes, str]:
+        skill = self._charger_nom(nom)
+        if skill is None:
+            raise MCPError(INVALID_PARAMS, f"Aucun fichier de skill n'est servi à {uri}")
+        return lire_fichier_skill([skill], uri)
+
+    def installer_modele_ressources(self, serveur: Any) -> None:
+        """Enregistre le modèle, non représentable par ``ResourceBinding`` en MCP 2.3."""
+        modele = _ModeleRessourceSkill.creer(self._lire_uri)
+        serveur._resource_manager._templates[modele.uri_template] = modele
+
     async def _lister(self, _ctx: Any, _params: _ParamsListeSkills) -> dict[str, Any]:
+        skills = await asyncio.to_thread(self._catalogue)
         return {
             "resultType": "complete",
-            "skills": [_skill_json(skill) for skill in self._catalogue()],
+            "skills": [_skill_json(skill) for skill in skills],
             "ttlMs": TTL_MS,
             "cacheScope": "public",
         }
 
     async def _obtenir(self, _ctx: Any, params: _ParamsObtenirSkill) -> dict[str, Any]:
-        skill = next((skill for skill in self._catalogue() if skill.uri == params.uri), None)
+        skills = await asyncio.to_thread(self._catalogue)
+        skill = next((skill for skill in skills if skill.uri == params.uri), None)
         if skill is None:
             raise MCPError(INVALID_PARAMS, f"Aucun skill n'est servi à {params.uri}")
         return {
@@ -290,17 +396,4 @@ class ExtensionSkills(Extension):
         )
 
     def resources(self) -> Sequence[ResourceBinding]:
-        liaisons: list[ResourceBinding] = []
-        for skill in self._catalogue():
-            for fichier in skill.fichiers:
-                uri = fichier.uri
-
-                ressource = _RessourceSkill(
-                    lambda uri_fichier=uri: lire_fichier_skill(self._catalogue(), uri_fichier),
-                    uri=uri,
-                    name=f"{skill.nom}/{fichier.chemin_relatif}",
-                    description=f"Fichier du skill {skill.nom}",
-                    mime_type=fichier.mime,
-                )
-                liaisons.append(ResourceBinding(ressource))
-        return tuple(liaisons)
+        return ()

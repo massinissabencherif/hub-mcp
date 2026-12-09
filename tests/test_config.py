@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from hub_mcp.config import Config, charger_config, projet_de
 
 
@@ -33,6 +35,25 @@ def test_fichier_toml_et_tilde(tmp_path, monkeypatch):
     assert cfg.hub == Path.home() / "mon-hub"
     assert cfg.veille == Path.home() / "ma-veille"
     assert cfg.skills == (Path.home() / "skills" / "a", Path.home() / "skills" / "b")
+
+
+@pytest.mark.parametrize(
+    ("valeur", "attendu", "avertissement"),
+    [
+        ("[]", (), False),
+        ('"~/a"', (Path.home() / "a",), False),
+        ("42", (), True),
+        ('["~/a", 3]', (Path.home() / "a",), True),
+    ],
+)
+def test_config_skills_types(tmp_path, monkeypatch, caplog, valeur, attendu, avertissement):
+    monkeypatch.setenv("LABO_IA_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(f"skills = {valeur}\n", encoding="utf-8")
+
+    cfg = charger_config()
+
+    assert cfg.skills == attendu
+    assert bool(caplog.records) is avertissement
 
 
 def test_projet_de(tmp_path):
