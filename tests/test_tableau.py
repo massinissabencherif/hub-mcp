@@ -76,6 +76,7 @@ def test_donnees_tableau_agrege_les_sources_et_les_ordonne(tmp_path):
     assert len(donnees["delegations"]) == 6
     assert donnees["delegations"][0] == {
         "agent": "Codex",
+        "chantier": "tableau",
         "titre": "Finaliser le tableau",
         "mode": "développement",
         "resultat": "succès",
@@ -118,6 +119,88 @@ def test_rendre_html_est_autonome_fidele_et_echappe_les_textes(tmp_path):
         "https://github.com/heydamir/unslop",
     ]
     assert "<link" not in html and "@import" not in html
+
+
+def test_rendre_html_convertit_le_code_markdown_inline_et_echappe_son_contenu():
+    html = rendre_html({
+        "attentes": [{
+            "quoi": "Se connecter",
+            "pourquoi": "Lancer `claude auth <login>` maintenant",
+            "quand": "Aujourd'hui",
+        }],
+    })
+
+    assert "Lancer <code>claude auth &lt;login&gt;</code> maintenant" in html
+    assert "code {" in html
+    assert "font-family: ui-monospace" in html
+    assert "background: var(--accent-pale)" in html
+    assert "border-radius: var(--r-in)" in html
+
+
+def test_rendre_html_affiche_non_renseignee_pour_une_prochaine_etape_absente():
+    html = rendre_html({"projets": [{"nom": "alpha", "prochaine_etape": None}]})
+
+    assert '<td class="prochaine non-renseignee">Non renseignée</td>' in html
+    assert ".non-renseignee { color: var(--texte-3); }" in html
+
+
+def test_rendre_html_tronque_une_prochaine_etape_longue_et_conserve_le_title():
+    texte = (
+        "Préparer une démonstration particulièrement détaillée du tableau de bord afin de montrer "
+        "clairement toutes les informations utiles aux personnes qui suivent les différents projets "
+        "du laboratoire"
+    )
+    html = rendre_html({"projets": [{"nom": "alpha", "prochaine_etape": texte}]})
+    cellule = re.search(r'<td class="prochaine" title="([^"]+)">(.*?)</td>', html)
+
+    assert cellule is not None
+    assert cellule.group(1) == texte
+    assert cellule.group(2).endswith("…")
+    assert len(cellule.group(2)) <= 160
+    assert cellule.group(2)[-2] != " "
+    assert cellule.group(2) != texte
+
+
+def test_rendre_html_prefixe_une_version_seule_du_changelog_claude_code():
+    html = rendre_html({
+        "veille": {
+            "date_longue": "9 décembre",
+            "trouvailles": [{
+                "titre": "v2.1.340",
+                "source_id": "claude-code-changelog",
+                "source": "Changelog Claude Code",
+                "date": "9 déc.",
+            }],
+        },
+    })
+
+    assert "<span>Claude Code v2.1.340</span>" in html
+
+
+def test_rendre_html_affiche_le_chantier_et_le_titre_des_delegations():
+    html = rendre_html({
+        "delegations": [{
+            "agent": "Codex",
+            "chantier": "hub-mcp",
+            "titre": "construction",
+            "mode": "développement",
+            "resultat": "succès",
+            "duree_minutes": 8,
+        }],
+    })
+
+    assert '<span class="titre">hub-mcp · construction' in html
+
+
+def test_rendre_html_inclut_les_regles_d_impression_du_pdf():
+    html = rendre_html({})
+
+    assert "@page { margin: 16mm; }" in html
+    impression = html.split("@media print {", 1)[1]
+    assert ".bouton { display: none; }" in impression
+    assert "body { background: #fff; }" in impression
+    assert ".page { max-width: none; width: 100%; margin: 0; padding: 0; }" in impression
+    assert ".bloc, tbody tr, .deleg { break-inside: avoid; }" in impression
 
 
 def test_exporter_pdf_lance_chrome_avec_la_bonne_commande(tmp_path):

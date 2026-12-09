@@ -26,6 +26,8 @@ _ATTENTE = re.compile(r"^[ \t]*-[ \t]+\[[ \t]\][ \t]+(.+?)[ \t]+—[ \t]+(.+?)[ 
 _RAPPORT_OK = re.compile(r"\*\*[ \t]*(\d+)[ \t]*/[ \t]*(\d+)[ \t]+OK[ \t]*\*\*", re.IGNORECASE)
 _PHASE = re.compile(r"\(phase[ \t]+(\d+)\)", re.IGNORECASE)
 _PROJET_ROADMAP = re.compile(r"projets/([a-z0-9-]+)\.md")
+_CODE_INLINE = re.compile(r"`([^`\r\n]+)`")
+_VERSION_CLAUDE_CODE = re.compile(r"^v\d+(?:\.\d+)+$", re.IGNORECASE)
 
 _MOIS_COURTS = (
     "janv.", "févr.", "mars", "avr.", "mai", "juin",
@@ -229,6 +231,13 @@ def _nom_source(source_id: str) -> str:
     return " ".join(mot.upper() if len(mot) <= 3 else mot.capitalize() for mot in source_id.split("-"))
 
 
+def _titre_veille(titre: object, source_id: object) -> str:
+    texte = str(titre or "Sans titre")
+    if source_id == "claude-code-changelog" and _VERSION_CLAUDE_CODE.fullmatch(texte.strip()):
+        return f"Claude Code {texte.strip()}"
+    return texte
+
+
 def _trouvailles(articles: list[object], jour_collecte: date) -> list[dict]:
     eligibles = [
         article for article in articles
@@ -259,7 +268,7 @@ def _trouvailles(articles: list[object], jour_collecte: date) -> list[dict]:
         source_id = article["source_id"]
         instant = _date_article(article.get("date"))
         resultat.append({
-            "titre": str(article.get("titre") or "Sans titre"),
+            "titre": _titre_veille(article.get("titre"), source_id),
             "lien": str(article.get("url") or ""),
             "source_id": source_id,
             "source": _nom_source(source_id),
@@ -383,6 +392,7 @@ def _delegations(hub: Path) -> list[dict]:
             resultat_delegation = brut_resultat
         resultat.append({
             "agent": agent,
+            "chantier": chemin.parent.parent.name,
             "titre": titre,
             "mode": mode,
             "resultat": resultat_delegation,
@@ -465,6 +475,7 @@ _CSS = """
   .nom { font-weight: 600; white-space: nowrap; }
   .sous { color: var(--texte-3); font-size: 12px; }
   .prochaine { color: var(--texte-2); max-width: 460px; }
+  .non-renseignee { color: var(--texte-3); }
   .bloque { color: var(--alerte); font-size: 13px; white-space: nowrap; }
   .zero { color: var(--texte-3); font-size: 13px; }
 
@@ -491,16 +502,46 @@ _CSS = """
   .titre { }
   .titre .sous { display: block; }
   .duree { color: var(--texte-3); font-size: 12px; text-align: right; }
+  code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: .92em;
+         background: var(--accent-pale); border-radius: var(--r-in); padding: 1px 4px; }
   footer { margin-top: 24px; color: var(--texte-3); font-size: 12px; }
   footer a { color: var(--texte-3); }
+  @page { margin: 16mm; }
   @media print {
-    .grille, tr, .deleg, .liste li { break-inside: avoid; }
+    .bouton { display: none; }
+    body { background: #fff; }
+    .page { max-width: none; width: 100%; margin: 0; padding: 0; }
+    .bloc, tbody tr, .deleg { break-inside: avoid; }
   }
 """.strip("\n")
 
 
 def _echapper(valeur: object) -> str:
     return html_lib.escape(str(valeur), quote=True)
+
+
+def _rendre_texte(valeur: object) -> str:
+    """Échappe un texte puis rend uniquement ses passages Markdown en code inline."""
+    texte = str(valeur)
+    morceaux = []
+    position = 0
+    for passage in _CODE_INLINE.finditer(texte):
+        morceaux.append(html_lib.escape(texte[position:passage.start()], quote=True))
+        morceaux.append(f"<code>{html_lib.escape(passage.group(1), quote=True)}</code>")
+        position = passage.end()
+    morceaux.append(html_lib.escape(texte[position:], quote=True))
+    return "".join(morceaux)
+
+
+def _tronquer_sur_un_mot(texte: str, limite: int = 160) -> str:
+    if len(texte) <= limite:
+        return texte
+    debut = texte[: limite - 1].rstrip()
+    if len(texte) > len(debut) and not texte[len(debut)].isspace():
+        mot_coupe = re.search(r"\s+\S*$", debut)
+        if mot_coupe is not None:
+            debut = debut[:mot_coupe.start()].rstrip()
+    return debut + "…"
 
 
 def _nombre(valeur: int) -> str:
@@ -526,9 +567,9 @@ def _rendre_attentes(attentes: list[dict]) -> str:
             "      <li><div class=\"quoi\">{}</div>\n"
             "          <div class=\"pourquoi\">{}</div>\n"
             "          <div class=\"quand\">{}</div></li>".format(
-                _echapper(attente.get("quoi", "")),
-                _echapper(attente.get("pourquoi", "")),
-                _echapper(attente.get("quand", "")),
+                _rendre_texte(attente.get("quoi", "")),
+                _rendre_texte(attente.get("pourquoi", "")),
+                _rendre_texte(attente.get("quand", "")),
             )
         )
     if not items:
@@ -547,7 +588,7 @@ def _rendre_projets(projets: list[dict]) -> str:
         if not isinstance(projet, dict):
             continue
         phase = projet.get("phase")
-        sous = f'<div class="sous">{_echapper(phase)}</div>' if phase else ""
+        sous = f'<div class="sous">{_rendre_texte(phase)}</div>' if phase else ""
         total = projet.get("etapes_total")
         faites = projet.get("etapes_faites")
         if isinstance(total, int) and total > 0 and isinstance(faites, int):
@@ -560,22 +601,36 @@ def _rendre_projets(projets: list[dict]) -> str:
                 f'<div class="etapes-txt">{faites} sur {total}</div>'
             )
         else:
-            avancement = f'<div class="etapes-txt">{_echapper(projet.get("statut") or "Indisponible")}</div>'
+            avancement = f'<div class="etapes-txt">{_rendre_texte(projet.get("statut") or "Indisponible")}</div>'
         blocages = projet.get("blocages") if isinstance(projet.get("blocages"), int) else 0
         if blocages:
             libelle = "1 actif" if blocages == 1 else f"{blocages} actifs"
             blocage = f'<span class="bloque">{libelle}</span>'
         else:
             blocage = '<span class="zero">Aucun</span>'
+        prochaine = projet.get("prochaine_etape")
+        if isinstance(prochaine, str) and prochaine.strip():
+            prochaine_courte = _tronquer_sur_un_mot(prochaine)
+            attribut_title = (
+                f' title="{_echapper(prochaine)}"' if prochaine_courte != prochaine else ""
+            )
+            classe_prochaine = "prochaine"
+            prochaine_html = _rendre_texte(prochaine_courte)
+        else:
+            attribut_title = ""
+            classe_prochaine = "prochaine non-renseignee"
+            prochaine_html = "Non renseignée"
         lignes.append(
             "        <tr><td><div class=\"nom\">{}</div>{}</td>\n"
             "            <td>{}</td>\n"
-            "            <td class=\"prochaine\">{}</td>\n"
+            "            <td class=\"{}\"{}>{}</td>\n"
             "            <td>{}</td></tr>".format(
-                _echapper(projet.get("nom", "")),
+                _rendre_texte(projet.get("nom", "")),
                 sous,
                 avancement,
-                _echapper(projet.get("prochaine_etape") or "Indisponible"),
+                classe_prochaine,
+                attribut_title,
+                prochaine_html,
                 blocage,
             )
         )
@@ -614,15 +669,17 @@ def _rendre_veille(veille: dict | None) -> str:
         for trouvaille in trouvailles:
             if not isinstance(trouvaille, dict):
                 continue
-            titre = _echapper(trouvaille.get("titre", "Sans titre"))
+            titre = _rendre_texte(_titre_veille(
+                trouvaille.get("titre", "Sans titre"), trouvaille.get("source_id")
+            ))
             lien = _lien_http(trouvaille.get("lien"))
             titre_html = f'<a href="{_echapper(lien)}">{titre}</a>' if lien else f"<span>{titre}</span>"
             lignes.append(
                 "        <li>{}\n"
                 "            <div class=\"src\">{} · {}</div></li>".format(
                     titre_html,
-                    _echapper(trouvaille.get("source", "Source inconnue")),
-                    _echapper(trouvaille.get("date", "")),
+                    _rendre_texte(trouvaille.get("source", "Source inconnue")),
+                    _rendre_texte(trouvaille.get("date", "")),
                 )
             )
     bloc_liste = "      <ul class=\"liste\">\n" + "\n".join(lignes) + "\n      </ul>\n" if lignes else ""
@@ -641,14 +698,18 @@ def _rendre_delegations(delegations: list[dict]) -> str:
             continue
         duree = delegation.get("duree_minutes")
         duree_texte = f"{duree} min" if isinstance(duree, int) else "Indisponible"
+        chantier = delegation.get("chantier")
+        titre = _rendre_texte(delegation.get("titre", ""))
+        if chantier:
+            titre = f"{_rendre_texte(chantier)} · {titre}"
         lignes.append(
             "      <div class=\"deleg\"><span class=\"agent\">{}</span>"
             "<span class=\"titre\">{}<span class=\"sous\">{} · {}</span></span>"
             "<span class=\"duree\">{}</span></div>".format(
-                _echapper(delegation.get("agent", "")),
-                _echapper(delegation.get("titre", "")),
-                _echapper(delegation.get("mode", "")),
-                _echapper(delegation.get("resultat", "")),
+                _rendre_texte(delegation.get("agent", "")),
+                titre,
+                _rendre_texte(delegation.get("mode", "")),
+                _rendre_texte(delegation.get("resultat", "")),
                 _echapper(duree_texte),
             )
         )
