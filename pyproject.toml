@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Serveur MCP et hook Claude Code exposant l'état des projets du labo (hub)"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["mcp>=2"]
+dependencies = ["mcp>=2", "pyyaml>=6"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
