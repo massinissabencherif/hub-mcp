@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Callable, TypeVar
 
 from mcp.server import MCPServer
+from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
@@ -26,6 +28,7 @@ from .fiches import (
     remplacer_prochaine_etape,
 )
 from .git import modifier_et_commiter
+from .skills import ExtensionSkills
 
 
 T = TypeVar("T")
@@ -72,9 +75,21 @@ def _fiche_dict(fiche: Fiche) -> dict:
     }
 
 
-def creer_serveur(hub: Path | None = None) -> MCPServer:
-    racine = Path(hub) if hub is not None else charger_config().hub
-    serveur = MCPServer("hub", description="Lecture et mise à jour structurée du hub des projets.")
+def creer_serveur(
+    hub: Path | None = None,
+    skills: Iterable[Path] | None = None,
+) -> MCPServer:
+    cfg = charger_config() if hub is None or skills is None else None
+    racine = Path(hub) if hub is not None else cfg.hub
+    dossiers_skills = tuple(skills) if skills is not None else cfg.skills
+    extension_skills = ExtensionSkills(dossiers_skills)
+    serveur = MCPServer(
+        "hub",
+        description="Lecture et mise à jour structurée du hub des projets.",
+        extensions=[extension_skills],
+        cache_hints={"resources/read": CacheHint(ttl_ms=60_000, scope="public")},
+    )
+    extension_skills.installer_modele_ressources(serveur)
 
     @serveur.tool(name="projets", description="Liste les projets, leur état, leur progression et leurs blocages.")
     def outil_projets() -> list[dict]:
