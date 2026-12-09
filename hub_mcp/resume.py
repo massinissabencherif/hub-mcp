@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Config, charger_config, projet_de
-from .fiches import lire_fiche, lire_roadmap, lister_projets
+from .fiches import ErreurHub, lire_fiche, lire_roadmap, lister_projets
 
 
 _RAPPEL = (
@@ -27,25 +27,37 @@ def _raccourcir(texte: str | None, limite: int = 180) -> str:
 
 def resume(hub: Path) -> str:
     lignes = ["État des projets du hub :"]
-    for nom in lister_projets(hub):
-        fiche = lire_fiche(hub, nom)
+    try:
+        projets = lister_projets(hub)
+    except ErreurHub:
+        projets = []
+    for nom in projets:
+        try:
+            fiche = lire_fiche(hub, nom)
+        except ErreurHub:
+            continue
         etapes = fiche.etapes
         progression = ""
         if etapes:
             progression = f"{sum(etape.faite for etape in etapes)} / {len(etapes)} étapes — "
         blocages = len(fiche.blocages)
-        lignes.append(
-            f"- {nom} — {progression}{_raccourcir(fiche.statut)} — "
-            f"prochaine : {_raccourcir(fiche.prochaine_etape)} — {blocages} blocage(s)"
-        )
+        ligne = f"- {nom} — {progression}{_raccourcir(fiche.statut)}"
+        if fiche.section("Statut") is not None:
+            ligne += f" — prochaine : {_raccourcir(fiche.prochaine_etape)}"
+        lignes.append(f"{ligne} — {blocages} blocage(s)")
 
-    ouvertes = [question for question in lire_roadmap(hub)["questions"] if not question["faite"]]
+    try:
+        ouvertes = [question for question in lire_roadmap(hub)["questions"] if not question["faite"]]
+    except ErreurHub:
+        ouvertes = []
     if ouvertes:
         lignes.append("Questions ouvertes :")
         lignes.extend(f"- {_raccourcir(question['texte'])}" for question in ouvertes)
 
     # La ligne d'aide doit rester présente même si un futur hub dépasse la limite.
     lignes = lignes[:39]
+    if lignes and lignes[-1] == "Questions ouvertes :":
+        lignes.pop()
     lignes.append(_RAPPEL)
     return "\n".join(lignes)
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Annotated, Callable, TypeVar
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from .config import charger_config
 from .fiches import (
@@ -24,10 +25,28 @@ from .fiches import (
     noter as noter_texte,
     remplacer_prochaine_etape,
 )
-from .git import ecrire_et_commiter
+from .git import modifier_et_commiter
 
 
 T = TypeVar("T")
+NomProjet = Annotated[str, Field(description="Nom du projet, tel qu'affiché par l'outil projets.")]
+Texte = Annotated[str, Field(description="Texte à enregistrer, limité à 2 000 caractères et sans secret.")]
+Recherche = Annotated[str, Field(description="Texte facultatif recherché dans les décisions.")]
+NumeroBlocage = Annotated[
+    int,
+    Field(ge=1, description="Numéro de 1 à N parmi les blocages actifs uniquement."),
+]
+NoteBlocage = Annotated[
+    str,
+    Field(description="Note facultative ajoutée à la mention de résolution du blocage."),
+]
+NumeroEtape = Annotated[
+    int,
+    Field(ge=1, description="Numéro N. affiché au début de l'étape dans la fiche."),
+]
+EtatEtape = Annotated[bool, Field(description="Vrai pour cocher l'étape, faux pour la décocher.")]
+Decision = Annotated[str, Field(description="Décision à ajouter au registre, sans secret.")]
+Pourquoi = Annotated[str, Field(description="Justification de la décision, sans secret.")]
 
 
 def _metier(fonction: Callable[[], T]) -> T:
@@ -51,15 +70,6 @@ def _fiche_dict(fiche: Fiche) -> dict:
         "blocages": fiche.blocages,
         "journal": fiche.journal,
     }
-
-
-def _contenu_fiche(hub: Path, nom: str) -> tuple[Path, str]:
-    lire_fiche(hub, nom)  # validation centralisée du nom et de l'existence
-    fichier = hub / "projets" / f"{nom}.md"
-    try:
-        return fichier, fichier.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise ErreurHub(f"Impossible de lire la fiche {nom} : {exc}") from exc
 
 
 def creer_serveur(hub: Path | None = None) -> MCPServer:
@@ -87,7 +97,7 @@ def creer_serveur(hub: Path | None = None) -> MCPServer:
         return _metier(action)
 
     @serveur.tool(name="projet", description="Lit une fiche de projet complète, sans modifier le hub.")
-    def outil_projet(nom: str) -> dict:
+    def outil_projet(nom: NomProjet) -> dict:
         return _metier(lambda: _fiche_dict(lire_fiche(racine, nom)))
 
     @serveur.tool(name="roadmap", description="Lit les phases et les questions ouvertes de la feuille de route.")
@@ -95,78 +105,95 @@ def creer_serveur(hub: Path | None = None) -> MCPServer:
         return _metier(lambda: lire_roadmap(racine))
 
     @serveur.tool(name="decisions", description="Lit les décisions d'architecture, avec un filtre textuel facultatif.")
-    def outil_decisions(recherche: str = "") -> list[dict]:
+    def outil_decisions(recherche: Recherche = "") -> list[dict]:
         return _metier(lambda: lire_decisions(racine, recherche))
 
     @serveur.tool(name="noter", description="Ajoute une entrée datée au journal d'un projet et la commite.")
-    def outil_noter(projet: str, texte: str) -> dict:
+    def outil_noter(projet: NomProjet, texte: Texte) -> dict:
         def action() -> dict:
-            _, contenu = _contenu_fiche(racine, projet)
             jour = date.today()
-            nouveau = noter_texte(contenu, texte, jour)
-            commit = ecrire_et_commiter(
-                racine, f"projets/{projet}.md", nouveau, f"hub-mcp : note au journal ({projet})"
+            _, commit = modifier_et_commiter(
+                racine,
+                f"projets/{projet}.md",
+                lambda contenu: noter_texte(contenu, texte, jour),
+                f"hub-mcp : note au journal ({projet})",
             )
             return {"projet": projet, "journal": f"{jour.isoformat()} : {' '.join(texte.split())}", "commit": commit}
         return _metier(action)
 
     @serveur.tool(name="prochaine_etape", description="Remplace uniquement la prochaine étape d'un projet et la commite.")
-    def outil_prochaine_etape(projet: str, texte: str) -> dict:
+    def outil_prochaine_etape(projet: NomProjet, texte: Texte) -> dict:
         def action() -> dict:
-            _, contenu = _contenu_fiche(racine, projet)
-            nouveau = remplacer_prochaine_etape(contenu, texte)
-            commit = ecrire_et_commiter(
-                racine, f"projets/{projet}.md", nouveau, f"hub-mcp : prochaine étape ({projet})"
+            _, commit = modifier_et_commiter(
+                racine,
+                f"projets/{projet}.md",
+                lambda contenu: remplacer_prochaine_etape(contenu, texte),
+                f"hub-mcp : prochaine étape ({projet})",
             )
-            return {"projet": projet, "prochaine_etape": texte, "commit": commit}
+            return {"projet": projet, "prochaine_etape": " ".join(texte.split()), "commit": commit}
         return _metier(action)
 
     @serveur.tool(name="ajouter_blocage", description="Ajoute un blocage sans effacer l'historique du projet, puis le commite.")
-    def outil_ajouter_blocage(projet: str, texte: str) -> dict:
+    def outil_ajouter_blocage(projet: NomProjet, texte: Texte) -> dict:
         def action() -> dict:
-            _, contenu = _contenu_fiche(racine, projet)
-            nouveau = ajouter_blocage_texte(contenu, texte)
-            commit = ecrire_et_commiter(
-                racine, f"projets/{projet}.md", nouveau, f"hub-mcp : blocage ajouté ({projet})"
+            _, commit = modifier_et_commiter(
+                racine,
+                f"projets/{projet}.md",
+                lambda contenu: ajouter_blocage_texte(contenu, texte),
+                f"hub-mcp : blocage ajouté ({projet})",
             )
-            return {"projet": projet, "blocage_ajoute": texte, "commit": commit}
+            return {"projet": projet, "blocage_ajoute": " ".join(texte.split()), "commit": commit}
         return _metier(action)
 
     @serveur.tool(name="lever_blocage", description="Raye un blocage actif, avec date et note facultative, puis le commite.")
-    def outil_lever_blocage(projet: str, numero: int, note: str = "") -> dict:
+    def outil_lever_blocage(
+        projet: NomProjet,
+        numero: NumeroBlocage,
+        note: NoteBlocage = "",
+    ) -> dict:
         def action() -> dict:
-            _, contenu = _contenu_fiche(racine, projet)
             jour = date.today()
-            nouveau = lever_blocage_texte(contenu, numero, jour, note)
-            commit = ecrire_et_commiter(
-                racine, f"projets/{projet}.md", nouveau, f"hub-mcp : blocage levé ({projet})"
+            _, commit = modifier_et_commiter(
+                racine,
+                f"projets/{projet}.md",
+                lambda contenu: lever_blocage_texte(contenu, numero, jour, note),
+                f"hub-mcp : blocage levé ({projet})",
             )
-            return {"projet": projet, "blocage_leve": numero, "date": jour.isoformat(), "note": note, "commit": commit}
+            return {
+                "projet": projet,
+                "blocage_leve": numero,
+                "date": jour.isoformat(),
+                "note": note.strip(),
+                "commit": commit,
+            }
         return _metier(action)
 
     @serveur.tool(name="cocher_etape", description="Coche ou décoche une étape numérotée d'un projet, puis la commite.")
-    def outil_cocher_etape(projet: str, numero: int, fait: bool = True) -> dict:
+    def outil_cocher_etape(
+        projet: NomProjet,
+        numero: NumeroEtape,
+        fait: EtatEtape = True,
+    ) -> dict:
         def action() -> dict:
-            _, contenu = _contenu_fiche(racine, projet)
-            nouveau = cocher_etape_texte(contenu, numero, fait)
             verbe = "cochée" if fait else "décochée"
-            commit = ecrire_et_commiter(
-                racine, f"projets/{projet}.md", nouveau, f"hub-mcp : étape {numero} {verbe} ({projet})"
+            _, commit = modifier_et_commiter(
+                racine,
+                f"projets/{projet}.md",
+                lambda contenu: cocher_etape_texte(contenu, numero, fait),
+                f"hub-mcp : étape {numero} {verbe} ({projet})",
             )
             return {"projet": projet, "etape": numero, "faite": fait, "commit": commit}
         return _metier(action)
 
     @serveur.tool(name="decider", description="Ajoute une décision datée et sa justification dans decisions.md, puis la commite.")
-    def outil_decider(decision: str, pourquoi: str) -> dict:
+    def outil_decider(decision: Decision, pourquoi: Pourquoi) -> dict:
         def action() -> dict:
-            try:
-                contenu = (racine / "decisions.md").read_text(encoding="utf-8")
-            except (OSError, UnicodeError) as exc:
-                raise ErreurHub(f"Impossible de lire decisions.md : {exc}") from exc
             jour = date.today()
-            nouveau = ajouter_decision(contenu, decision, pourquoi, jour)
-            commit = ecrire_et_commiter(
-                racine, "decisions.md", nouveau, "hub-mcp : décision ajoutée"
+            _, commit = modifier_et_commiter(
+                racine,
+                "decisions.md",
+                lambda contenu: ajouter_decision(contenu, decision, pourquoi, jour),
+                "hub-mcp : décision ajoutée",
             )
             return {"date": jour.isoformat(), "decision": decision, "pourquoi": pourquoi, "commit": commit}
         return _metier(action)

@@ -12,7 +12,8 @@ from .masquage import MASQUE, masquer
 
 _NOM_PROJET = re.compile(r"^[a-z0-9-]+$")
 _TITRE_1 = re.compile(r"(?m)^#[ \t]+(.+?)[ \t]*\r?$")
-_TITRE_2 = re.compile(r"(?m)^##[ \t]+(.+?)[ \t]*(?:\r?\n|$)")
+_TITRE_2_LIGNE = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
+_OUVERTURE_FENCE = re.compile(r"^[ ]{0,3}(?P<marque>`{3,}|~{3,}).*$")
 _ETAPE = re.compile(r"(?m)^(?P<numero>[1-9][0-9]*)\.[ \t]+\[(?P<faite>[ xX])\][ \t]+(?P<texte>[^\r\n]+)")
 _PUCE = re.compile(r"(?m)^-[ \t]+(?P<texte>[^\r\n]+)")
 _JOURNAL = re.compile(r"(?m)^-[ \t]+(?P<texte>\d{4}-\d{2}-\d{2}[ \t]*:[^\r\n]*)")
@@ -51,7 +52,8 @@ class Fiche:
         section = self.section("Statut") or self.section("Prochaine étape")
         if section is None:
             return None
-        return next((ligne.strip() for ligne in section.texte.splitlines() if ligne.strip()), None)
+        texte = _premier_paragraphe(section.texte)
+        return _tronquer_sur_un_mot(texte, 160) if texte else None
 
     @property
     def etapes(self) -> list[Etape]:
@@ -83,7 +85,7 @@ class Fiche:
             _joindre_lignes(paragraphe)
             for paragraphe in re.split(r"(?:\r?\n)[ \t]*(?:\r?\n)+", section.texte.strip())
         ]
-        return [p for p in paragraphes if p and p.casefold() != "aucun."]
+        return [p for p in paragraphes if p and p.rstrip(".").casefold() != "aucun"]
 
     @property
     def journal(self) -> list[str]:
@@ -99,25 +101,78 @@ class _PlageSection:
     fin: int
 
 
+@dataclass(frozen=True)
+class _Element:
+    debut: int
+    fin: int
+    texte: str
+
+
 def _joindre_lignes(texte: str) -> str:
     return " ".join(ligne.strip() for ligne in texte.splitlines() if ligne.strip())
 
 
+def _premier_paragraphe(texte: str) -> str:
+    lignes: list[str] = []
+    commence = False
+    for ligne in texte.splitlines():
+        if ligne.strip():
+            commence = True
+            lignes.append(ligne.strip())
+        elif commence:
+            break
+    return " ".join(lignes)
+
+
+def _tronquer_sur_un_mot(texte: str, limite: int) -> str:
+    plat = " ".join(texte.split())
+    if len(plat) <= limite:
+        return plat
+    prefixe = plat[: limite - 1].rstrip()
+    if len(plat) > len(prefixe) and not plat[len(prefixe)].isspace():
+        prefixe = prefixe.rsplit(" ", 1)[0]
+    return prefixe.rstrip() + "…"
+
+
 def _elements_multilignes(texte: str, motif: re.Pattern[str]) -> list[str]:
     """Extrait des éléments de premier niveau et rattache leurs lignes indentées."""
-    matches = list(motif.finditer(texte))
-    resultat: list[str] = []
-    for index, match in enumerate(matches):
-        fin = matches[index + 1].start() if index + 1 < len(matches) else len(texte)
-        premiere = match.group("texte").strip()
-        suite = []
-        position = match.end()
-        for ligne in texte[position:fin].splitlines():
-            if ligne.startswith((" ", "\t")) and ligne.strip():
-                suite.append(ligne.strip())
-            elif ligne.strip():
+    return [element.texte for element in _elements_avec_plages(texte, motif)]
+
+
+def _elements_avec_plages(texte: str, motif: re.Pattern[str]) -> list[_Element]:
+    resultat: list[_Element] = []
+    for match in motif.finditer(texte):
+        morceaux = [match.group("texte").strip()]
+        fin = match.end("texte")
+        while True:
+            suite = re.match(r"\r?\n[ \t]+(?P<texte>[^\r\n]+)", texte[fin:])
+            if suite is None or not suite.group("texte").strip():
                 break
-        resultat.append(" ".join([premiere, *suite]))
+            morceaux.append(suite.group("texte").strip())
+            fin += suite.end("texte")
+        resultat.append(_Element(match.start("texte"), fin, " ".join(morceaux)))
+    return resultat
+
+
+def _paragraphes_avec_plages(texte: str) -> list[_Element]:
+    resultat: list[_Element] = []
+    lignes = texte.splitlines(keepends=True)
+    position = 0
+    debut: int | None = None
+    fin = 0
+    morceaux: list[str] = []
+    for ligne in [*lignes, ""]:
+        contenu_ligne = ligne.rstrip("\r\n")
+        if contenu_ligne.strip():
+            if debut is None:
+                debut = position + len(contenu_ligne) - len(contenu_ligne.lstrip(" \t"))
+            morceaux.append(contenu_ligne.strip())
+            fin = position + len(contenu_ligne.rstrip(" \t"))
+        elif debut is not None:
+            resultat.append(_Element(debut, fin, " ".join(morceaux)))
+            debut = None
+            morceaux = []
+        position += len(ligne)
     return resultat
 
 
@@ -126,21 +181,42 @@ def _est_blocage_leve(texte: str) -> bool:
 
 
 def _plages(contenu: str) -> list[_PlageSection]:
-    titres = list(_TITRE_2.finditer(contenu))
+    titres: list[tuple[str, int, int]] = []
+    fence: tuple[str, int] | None = None
+    position = 0
+    for ligne in contenu.splitlines(keepends=True):
+        sans_fin = ligne.rstrip("\r\n")
+        if fence is not None:
+            caractere, longueur = fence
+            if re.fullmatch(rf"[ ]{{0,3}}{re.escape(caractere)}{{{longueur},}}[ \t]*", sans_fin):
+                fence = None
+        else:
+            ouverture = _OUVERTURE_FENCE.match(sans_fin)
+            if ouverture:
+                marque = ouverture.group("marque")
+                fence = (marque[0], len(marque))
+            else:
+                titre = _TITRE_2_LIGNE.match(sans_fin)
+                if titre:
+                    titres.append((titre.group(1).strip(), position, position + len(ligne)))
+        position += len(ligne)
     return [
         _PlageSection(
-            titre=match.group(1).strip(),
-            debut=match.start(),
-            corps=match.end(),
-            fin=titres[index + 1].start() if index + 1 < len(titres) else len(contenu),
+            titre=titre,
+            debut=debut,
+            corps=corps,
+            fin=titres[index + 1][1] if index + 1 < len(titres) else len(contenu),
         )
-        for index, match in enumerate(titres)
+        for index, (titre, debut, corps) in enumerate(titres)
     ]
 
 
-def _plage(contenu: str, titre: str) -> _PlageSection | None:
+def _plage(contenu: str, titre: str, *, ecriture: bool = False) -> _PlageSection | None:
     cherche = titre.casefold()
-    return next((p for p in _plages(contenu) if p.titre.casefold() == cherche), None)
+    trouvees = [p for p in _plages(contenu) if p.titre.casefold() == cherche]
+    if ecriture and len(trouvees) > 1:
+        raise ErreurHub(f"La fiche contient plusieurs sections « {titre} » ; écriture refusée.")
+    return trouvees[0] if trouvees else None
 
 
 def _nouvelle_ligne(contenu: str) -> str:
@@ -160,12 +236,23 @@ def _remplacer_corps(contenu: str, plage: _PlageSection, texte: str) -> str:
 
 def _ajouter_au_corps(contenu: str, plage: _PlageSection, ligne: str) -> str:
     corps = contenu[plage.corps : plage.fin]
-    fin_utile = len(corps.rstrip(" \t\r\n"))
     nl = _nouvelle_ligne(contenu)
-    prefixe = corps[:fin_utile]
-    suffixe = corps[fin_utile:]
-    ajout = (nl if prefixe else nl) + ligne
-    return contenu[: plage.corps] + prefixe + ajout + suffixe + contenu[plage.fin :]
+    lignes = corps.splitlines(keepends=True)
+    derniere_utile = next(
+        (index for index in range(len(lignes) - 1, -1, -1) if lignes[index].strip(" \t\r\n")),
+        None,
+    )
+    section_suivante = plage.fin < len(contenu)
+    if derniere_utile is None:
+        nouveau_corps = nl + ligne + nl + (nl if section_suivante else "")
+    else:
+        prefixe = "".join(lignes[: derniere_utile + 1])
+        suffixe = "".join(lignes[derniere_utile + 1 :])
+        separation = "" if prefixe.endswith(("\n", "\r")) else nl
+        if section_suivante and not suffixe:
+            suffixe = nl
+        nouveau_corps = prefixe + separation + ligne + nl + suffixe
+    return contenu[: plage.corps] + nouveau_corps + contenu[plage.fin :]
 
 
 def _inserer_section(contenu: str, position: int, titre: str, texte: str) -> str:
@@ -211,7 +298,12 @@ def lister_projets(hub: Path) -> list[str]:
     return sorted(
         fichier.stem
         for fichier in dossier.iterdir()
-        if fichier.is_file() and fichier.suffix == ".md" and _NOM_PROJET.fullmatch(fichier.stem)
+        if (
+            not fichier.is_symlink()
+            and fichier.is_file()
+            and fichier.suffix == ".md"
+            and _NOM_PROJET.fullmatch(fichier.stem)
+        )
     )
 
 
@@ -221,13 +313,14 @@ def lire_fiche(hub: Path, nom: str) -> Fiche:
     dossier = (Path(hub) / "projets").resolve()
     fichier = dossier / f"{nom}.md"
     try:
-        valide = fichier.is_file() and fichier.resolve().parent == dossier
+        valide = not fichier.is_symlink() and fichier.is_file() and fichier.resolve().parent == dossier
     except OSError:
         valide = False
     if not valide:
         raise ErreurHub(f"Projet inconnu : {nom}.")
     try:
-        contenu = fichier.read_text(encoding="utf-8")
+        with fichier.open("r", encoding="utf-8", newline="") as flux:
+            contenu = flux.read()
     except (OSError, UnicodeError) as exc:
         raise ErreurHub(f"Impossible de lire la fiche {nom} : {exc}") from exc
     titre = _TITRE_1.search(contenu)
@@ -240,7 +333,8 @@ def lire_fiche(hub: Path, nom: str) -> Fiche:
 def _lire_fichier(hub: Path, relatif: str) -> str:
     fichier = Path(hub) / relatif
     try:
-        return fichier.read_text(encoding="utf-8")
+        with fichier.open("r", encoding="utf-8", newline="") as flux:
+            return flux.read()
     except (OSError, UnicodeError) as exc:
         raise ErreurHub(f"Impossible de lire {relatif} : {exc}") from exc
 
@@ -327,7 +421,7 @@ def lire_decisions(hub: Path, recherche: str = "") -> list[dict]:
 def noter(contenu: str, texte: str, jour: date) -> str:
     verifier_texte(texte)
     entree = f"- {jour.isoformat()} : {_texte_sur_une_ligne(texte)}"
-    journal = _plage(contenu, "Journal")
+    journal = _plage(contenu, "Journal", ecriture=True)
     if journal:
         return _ajouter_au_corps(contenu, journal, entree)
     return _inserer_section(contenu, len(contenu), "Journal", entree)
@@ -335,7 +429,8 @@ def noter(contenu: str, texte: str, jour: date) -> str:
 
 def remplacer_prochaine_etape(contenu: str, texte: str) -> str:
     verifier_texte(texte)
-    section = _plage(contenu, "Prochaine étape")
+    texte = _texte_sur_une_ligne(texte)
+    section = _plage(contenu, "Prochaine étape", ecriture=True)
     if section:
         return _remplacer_corps(contenu, section, texte)
     position = _position_avant(contenu, ("Blocages", "Journal"))
@@ -345,12 +440,12 @@ def remplacer_prochaine_etape(contenu: str, texte: str) -> str:
 def ajouter_blocage(contenu: str, texte: str) -> str:
     verifier_texte(texte)
     ligne = f"- {_texte_sur_une_ligne(texte)}"
-    section = _plage(contenu, "Blocages")
+    section = _plage(contenu, "Blocages", ecriture=True)
     if section:
         corps = contenu[section.corps : section.fin]
-        corps = re.sub(r"(?m)^[ \t]*Aucun\.[ \t]*(?:\r?\n|$)", "", corps)
+        corps = re.sub(r"(?im)^[ \t]*Aucun\.?[ \t]*(?:\r?\n|$)", "", corps)
         provisoire = contenu[: section.corps] + corps + contenu[section.fin :]
-        section = _plage(provisoire, "Blocages")
+        section = _plage(provisoire, "Blocages", ecriture=True)
         assert section is not None
         return _ajouter_au_corps(provisoire, section, ligne)
     prochaine = _plage(contenu, "Prochaine étape")
@@ -359,28 +454,36 @@ def ajouter_blocage(contenu: str, texte: str) -> str:
 
 
 def lever_blocage(contenu: str, numero: int, jour: date, note: str = "") -> str:
+    note = note.strip()
     if note:
         verifier_texte(note)
-    section = _plage(contenu, "Blocages")
+    section = _plage(contenu, "Blocages", ecriture=True)
     if section is None:
         raise ErreurHub("La fiche ne contient aucun blocage actif.")
     corps = contenu[section.corps : section.fin]
-    actifs = [match for match in _PUCE.finditer(corps) if not _est_blocage_leve(match.group("texte"))]
+    elements = _elements_avec_plages(corps, _PUCE)
+    if not elements:
+        elements = _paragraphes_avec_plages(corps)
+    actifs = [
+        element
+        for element in elements
+        if element.texte.rstrip(".").casefold() != "aucun" and not _est_blocage_leve(element.texte)
+    ]
     if numero < 1 or numero > len(actifs):
         raise ErreurHub(f"Blocage actif n° {numero} introuvable.")
-    match = actifs[numero - 1]
-    texte = match.group("texte").strip()
+    element = actifs[numero - 1]
+    texte = element.texte
     suffixe = f" — levé le {jour.isoformat()}"
     if note:
         suffixe += f" : {_texte_sur_une_ligne(note)}"
     remplace = f"~~{texte}~~{suffixe}"
-    debut = section.corps + match.start("texte")
-    fin = section.corps + match.end("texte")
+    debut = section.corps + element.debut
+    fin = section.corps + element.fin
     return contenu[:debut] + remplace + contenu[fin:]
 
 
 def cocher_etape(contenu: str, numero: int, fait: bool) -> str:
-    section = _plage(contenu, "Étapes")
+    section = _plage(contenu, "Étapes", ecriture=True)
     if section is None:
         raise ErreurHub("La fiche ne contient pas de section Étapes.")
     corps = contenu[section.corps : section.fin]

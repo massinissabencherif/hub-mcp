@@ -91,3 +91,17 @@ def test_tous_les_outils_d_ecriture(tmp_path):
         assert "Rester local" in (hub / "decisions.md").read_text(encoding="utf-8")
     asyncio.run(scenario())
 
+
+def test_schema_decrit_chaque_parametre_et_la_semantique_des_numeros(tmp_path):
+    async def scenario():
+        async with Client(creer_serveur(_hub_git(tmp_path))) as client:
+            outils = {outil.name: outil for outil in (await client.list_tools()).tools}
+            for outil in outils.values():
+                for nom, schema in outil.input_schema.get("properties", {}).items():
+                    assert schema.get("description"), f"{outil.name}.{nom} sans description"
+            lever = outils["lever_blocage"].input_schema["properties"]["numero"]["description"]
+            cocher = outils["cocher_etape"].input_schema["properties"]["numero"]["description"]
+            assert "1" in lever and "actifs" in lever
+            assert "N." in cocher
+    asyncio.run(scenario())
+

@@ -65,3 +65,33 @@ def test_module_sous_300_ms(tmp_path):
     assert resultat.stdout
     assert duree < 0.3
     assert "mcp" not in resultat.stderr.lower()
+
+
+def test_resume_evite_doublon_tolere_fiche_invalide_et_roadmap_absente(tmp_path):
+    hub = tmp_path / "hub"
+    (hub / "projets").mkdir(parents=True)
+    (hub / "projets" / "alpha.md").write_text(
+        "# Alpha\n\n## Prochaine étape\n\nFaire une seule chose.\n", encoding="utf-8"
+    )
+    (hub / "projets" / "invalide.md").write_text("sans titre", encoding="utf-8")
+    texte = resume(hub)
+    ligne = next(ligne for ligne in texte.splitlines() if "alpha" in ligne)
+    assert ligne.count("Faire une seule chose.") == 1
+    assert "invalide" not in texte
+    assert "Outils hub" in texte
+
+
+def test_resume_ne_laisse_pas_entete_questions_orphelin(tmp_path):
+    hub = tmp_path / "hub"
+    (hub / "projets").mkdir(parents=True)
+    for index in range(37):
+        (hub / "projets" / f"p{index}.md").write_text(
+            f"# Projet {index}\n\n## Statut\n\nActif.\n", encoding="utf-8"
+        )
+    (hub / "ROADMAP.md").write_text(
+        "# Roadmap\n\n## Questions ouvertes\n\n- [ ] Question qui ne doit pas perdre son titre\n",
+        encoding="utf-8",
+    )
+    lignes = resume(hub).splitlines()
+    assert len(lignes) <= 40
+    assert lignes[-2] != "Questions ouvertes :"
