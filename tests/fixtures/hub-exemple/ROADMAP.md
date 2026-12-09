@@ -11,6 +11,9 @@ Des projets qui tournent vraiment.
 - [ ] Reverse proxy — nécessite un nom de domaine
 - [x] Hub créé (ce dépôt)
 
+### En parallèle — outil d'équipe → `projets/beta.md`
+Suivi de l'équipe réalisé avant les autres phases.
+
 ### Phase 1 — Collecte automatisée → `projets/alpha.md`
 Collecte chaque nuit → base → rapport.
 
