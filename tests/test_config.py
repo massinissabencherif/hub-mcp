@@ -1,0 +1,46 @@
+from pathlib import Path
+
+from hub_mcp.config import Config, charger_config, projet_de
+
+
+def test_defauts_sans_fichier(tmp_path, monkeypatch):
+    monkeypatch.setenv("LABO_IA_DIR", str(tmp_path))
+    cfg = charger_config()
+    assert cfg.dossier == tmp_path
+    assert cfg.port == 8765
+    assert cfg.projet_courant == "veille-ia"
+    assert cfg.hub == Path.home() / "Desktop" / "hub"
+    assert cfg.racines == (
+        Path.home() / "Desktop" / "hub",
+        Path.home() / "Desktop" / "veille-ia",
+        Path.home() / "Desktop" / "labo-moniteur",
+    )
+
+
+def test_fichier_toml_et_tilde(tmp_path, monkeypatch):
+    monkeypatch.setenv("LABO_IA_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        'racines = ["~/x"]\nport = 9000\nprojet_courant = "app-langues"\nhub = "~/mon-hub"\n',
+        encoding="utf-8",
+    )
+    cfg = charger_config()
+    assert cfg.racines == (Path.home() / "x",)
+    assert cfg.port == 9000
+    assert cfg.projet_courant == "app-langues"
+    assert cfg.hub == Path.home() / "mon-hub"
+
+
+def test_projet_de(tmp_path):
+    (tmp_path / "hub").mkdir()
+    (tmp_path / "veille-ia" / "src").mkdir(parents=True)
+    (tmp_path / "ailleurs").mkdir()
+    cfg = Config(
+        dossier=tmp_path / ".labo-ia",
+        hub=tmp_path / "hub",
+        racines=(tmp_path / "hub", tmp_path / "veille-ia"),
+        projet_courant="veille-ia",
+        port=8765,
+    )
+    assert projet_de(tmp_path / "veille-ia" / "src", cfg) == "veille-ia"
+    assert projet_de(tmp_path / "hub", cfg) == "hub"
+    assert projet_de(tmp_path / "ailleurs", cfg) is None

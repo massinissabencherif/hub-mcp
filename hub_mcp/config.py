@@ -1,0 +1,70 @@
+"""Configuration du labo (partagée avec labo-moniteur), lue dans <dossier>/config.toml (dossier = $LABO_IA_DIR sinon ~/.labo-ia)."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+PORT_DEFAUT = 8765
+PROJET_DEFAUT = "veille-ia"
+
+
+@dataclass(frozen=True)
+class Config:
+    dossier: Path
+    hub: Path
+    racines: tuple[Path, ...]
+    projet_courant: str
+    port: int
+
+
+def _chemin(valeur: str) -> Path:
+    return Path(valeur).expanduser()
+
+
+def _dossier_base() -> Path:
+    env = os.environ.get("LABO_IA_DIR")
+    return _chemin(env) if env else Path.home() / ".labo-ia"
+
+
+def charger_config() -> Config:
+    """Charge la configuration ; un fichier absent donne les valeurs par défaut."""
+    dossier = _dossier_base()
+    donnees: dict = {}
+    fichier = dossier / "config.toml"
+    if fichier.is_file():
+        with fichier.open("rb") as f:
+            donnees = tomllib.load(f)
+
+    bureau = Path.home() / "Desktop"
+    hub = _chemin(donnees["hub"]) if "hub" in donnees else bureau / "hub"
+    if "racines" in donnees:
+        racines = tuple(_chemin(r) for r in donnees["racines"])
+    else:
+        racines = (hub, bureau / "veille-ia", bureau / "labo-moniteur")
+
+    return Config(
+        dossier=dossier,
+        hub=hub,
+        racines=racines,
+        projet_courant=str(donnees.get("projet_courant", PROJET_DEFAUT)),
+        port=int(donnees.get("port", PORT_DEFAUT)),
+    )
+
+
+def projet_de(cwd: Path, cfg: Config) -> str | None:
+    """Nom du dossier racine du labo qui contient `cwd`, ou None s'il est hors labo."""
+    try:
+        courant = Path(cwd).expanduser().resolve()
+    except OSError:
+        return None
+    for racine in cfg.racines:
+        try:
+            racine_resolue = racine.expanduser().resolve()
+        except OSError:
+            continue
+        if courant == racine_resolue or racine_resolue in courant.parents:
+            return racine_resolue.name
+    return None
