@@ -19,6 +19,9 @@ class Config:
     projet_courant: str
     port: int
     veille: Path = field(default_factory=lambda: Path.home() / "Desktop" / "veille-ia")
+    skills: tuple[Path, ...] = field(default_factory=lambda: (
+        Path.home() / "Desktop" / "labo-moniteur" / "skills" / "equipe-ia",
+    ))
 
 
 def _chemin(valeur: str) -> Path:
@@ -53,6 +56,11 @@ def charger_config() -> Config:
         projet_courant=str(donnees.get("projet_courant", PROJET_DEFAUT)),
         port=int(donnees.get("port", PORT_DEFAUT)),
         veille=_chemin(donnees["veille"]) if "veille" in donnees else bureau / "veille-ia",
+        skills=(
+            tuple(_chemin(chemin) for chemin in donnees["skills"])
+            if "skills" in donnees
+            else (bureau / "labo-moniteur" / "skills" / "equipe-ia",)
+        ),
     )
 
 
